@@ -1,11 +1,13 @@
-"""s06: Reusable Agent Loop supporting both parent agent (with `task`) and subagents."""
+"""s07: Agent Loop with Hooks, TodoWrite, Subagent, and on-demand Skill Loading."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any, Callable
 
 from agent.hooks import HookRegistry, create_default_hooks
 from agent.permissions import ApprovalFn, ask_user
+from agent.skills import LOAD_SKILL_TOOL_SCHEMA, SkillLoader
 from agent.subagent import TASK_TOOL_SCHEMA, make_subagent_handler
 from agent.todo import TodoManager
 from agent.tools import (
@@ -55,6 +57,8 @@ def agent_loop(
     approval_fn: ApprovalFn = ask_user,
     todo_manager: TodoManager | None = None,
     todo_reminder_interval: int = 3,
+    skill_loader: SkillLoader | None = None,
+    allowed_skills: Iterable[str] | None = None,
     tools: list[dict[str, Any]] | None = None,
     handlers: dict[str, Callable[..., str]] | None = None,
     enable_subagent: bool = True,
@@ -74,6 +78,8 @@ def agent_loop(
         active_tools = list(TOOLS)
         if enable_subagent:
             active_tools.append(TASK_TOOL_SCHEMA)
+        if skill_loader is not None:
+            active_tools.append(LOAD_SKILL_TOOL_SCHEMA)
 
     if handlers is not None:
         active_handlers = dict(handlers)
@@ -83,6 +89,7 @@ def agent_loop(
                 client,
                 model,
                 active_hooks,
+                skill_loader=skill_loader,
                 max_turns=subagent_max_turns,
                 verbose=verbose,
             )
@@ -92,6 +99,8 @@ def agent_loop(
         active_handlers = build_tool_handlers(
             todo_manager,
             subagent_handler=sub_handler,
+            skill_loader=skill_loader,
+            allowed_skills=allowed_skills,
             verbose=verbose,
         )
 

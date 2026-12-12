@@ -1,7 +1,8 @@
-"""s06: Tool definitions split into BASE_TOOLS (shared with subagents) + parent tools."""
+"""s07: Tool definitions & dispatch with optional on-demand SkillLoader integration."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import glob as glob_mod
 import json
 import os
@@ -9,6 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
+from agent.skills import LOAD_SKILL_TOOL_SCHEMA, SkillLoader, make_load_skill_handler
 from agent.todo import TODO_TOOL_SCHEMA, TodoManager, make_todo_handler
 
 MAX_OUTPUT_CHARS = 50_000
@@ -20,7 +22,12 @@ def get_workdir() -> Path:
     return Path.cwd().resolve()
 
 
-def build_system_prompt(cwd: str | None = None) -> str:
+def build_system_prompt(
+    cwd: str | None = None,
+    *,
+    skill_loader: SkillLoader | None = None,
+    allowed_skills: Iterable[str] | None = None,
+) -> str:
     workdir = cwd or str(get_workdir())
     env_hint = (
         "Windows: the bash tool runs through cmd.exe; use cmd.exe syntax, "
@@ -28,7 +35,7 @@ def build_system_prompt(cwd: str | None = None) -> str:
         if os.name == "nt"
         else "Unix-like: the bash tool runs the system shell; prefer dedicated file tools for file operations."
     )
-    return (
+    prompt = (
         f"You are a coding agent working at {workdir}. "
         f"Environment: {env_hint} "
         "Before starting any multi-step task, use todo_write to plan your steps and update status as you go. "
@@ -37,6 +44,12 @@ def build_system_prompt(cwd: str | None = None) -> str:
         "For destructive operations or accessing files outside the workspace, "
         "still request the tool call; the harness will approve or deny before execution."
     )
+    if skill_loader is not None:
+        prompt += (
+            f"\n\nSkills available:\n{skill_loader.catalog(allowed_skills)}\n\n"
+            "Use load_skill to read the full instructions when a skill applies."
+        )
+    return prompt
 
 
 def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
@@ -250,7 +263,7 @@ BASE_HANDLERS: dict[str, Callable[..., str]] = {
 # Default TodoManager instance for direct dispatch_tool() calls
 DEFAULT_TODO = TodoManager()
 
-# Parent tool schemas (include todo_write; task is added dynamically when subagent is wired)
+# Parent base tool schemas (task & load_skill are appended dynamically when enabled)
 TOOLS: list[dict[str, Any]] = [
     *BASE_TOOLS,
     TODO_TOOL_SCHEMA,
@@ -266,14 +279,20 @@ def build_tool_handlers(
     todo_manager: TodoManager | None = None,
     *,
     subagent_handler: Callable[..., str] | None = None,
+    skill_loader: SkillLoader | None = None,
+    allowed_skills: Iterable[str] | None = None,
     verbose: bool = True,
 ) -> dict[str, Callable[..., str]]:
-    """Build a per-session dispatch map bound to the given TodoManager and optional subagent."""
+    """Build a per-session dispatch map bound to TodoManager, subagent, and SkillLoader."""
     handlers = dict(TOOL_HANDLERS)
     if todo_manager is not None:
         handlers["todo_write"] = make_todo_handler(todo_manager, verbose=verbose)
     if subagent_handler is not None:
         handlers["task"] = subagent_handler
+    if skill_loader is not None:
+        handlers["load_skill"] = make_load_skill_handler(
+            skill_loader, allowed_names=allowed_skills
+        )
     return handlers
 
 
@@ -318,3 +337,23 @@ def dispatch_tool(
         return f"Error: Invalid arguments for '{name}': {exc}"
     except Exception as exc:
         return f"Error: Tool '{name}' failed: {exc}"
+
+
+__all__ = [
+    "BASE_HANDLERS",
+    "BASE_TOOLS",
+    "DEFAULT_TODO",
+    "LOAD_SKILL_TOOL_SCHEMA",
+    "TOOL_HANDLERS",
+    "TOOLS",
+    "build_system_prompt",
+    "build_tool_handlers",
+    "dispatch_tool",
+    "get_workdir",
+    "parse_tool_arguments",
+    "run_bash",
+    "run_edit",
+    "run_glob",
+    "run_read",
+    "run_write",
+]
