@@ -1,4 +1,4 @@
-"""s04+s05: Lifecycle Hook Registry + unfinished-todo Stop hook."""
+"""s04-s06: Lifecycle Hook Registry with subagent-safe cloning."""
 
 from __future__ import annotations
 
@@ -30,6 +30,14 @@ class HookRegistry:
         if event not in self._hooks:
             raise ValueError(f"Unknown hook event: {event!r}")
         self._hooks[event].append(callback)
+
+    def clone_for_subagent(self, *, verbose: bool = True) -> HookRegistry:
+        """Share PreToolUse/PostToolUse safety & logging hooks, without parent Stop hooks."""
+        sub = HookRegistry()
+        sub._hooks["PreToolUse"] = list(self._hooks["PreToolUse"])
+        sub._hooks["PostToolUse"] = list(self._hooks["PostToolUse"])
+        sub.register("Stop", make_summary_hook(verbose=verbose, label="subagent"))
+        return sub
 
     def trigger(self, event: str, *args: Any, fail_closed: bool = False) -> Any:
         """Run callbacks in registration order; short-circuit on the first non-None result."""
@@ -142,11 +150,11 @@ def make_unfinished_todo_stop_hook(
     return unfinished_todo_stop_hook
 
 
-def make_summary_hook(verbose: bool = True) -> HookCallback:
+def make_summary_hook(verbose: bool = True, label: str = "session") -> HookCallback:
     def summary_hook(messages: list[dict[str, Any]]) -> None:
         if verbose:
             tool_count = sum(1 for m in messages if m.get("role") == "tool")
-            print(f"\033[90m[HOOK] Stop: session used {tool_count} tool calls\033[0m")
+            print(f"\033[90m[HOOK] Stop: {label} used {tool_count} tool calls\033[0m")
         return None
 
     return summary_hook
@@ -159,7 +167,7 @@ def create_default_hooks(
     todo_manager: TodoManager | None = None,
     verbose: bool = True,
 ) -> HookRegistry:
-    """Create a HookRegistry with the standard s04/s05 hooks registered."""
+    """Create a HookRegistry with the standard s04-s06 hooks registered."""
     registry = HookRegistry()
     registry.register("UserPromptSubmit", make_context_inject_hook(workdir, verbose=verbose))
     registry.register(

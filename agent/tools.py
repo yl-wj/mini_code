@@ -1,4 +1,4 @@
-"""s05: Tool definitions & dispatch (adds todo_write alongside s02-s04 tools)."""
+"""s06: Tool definitions split into BASE_TOOLS (shared with subagents) + parent tools."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ def build_system_prompt(cwd: str | None = None) -> str:
         f"You are a coding agent working at {workdir}. "
         f"Environment: {env_hint} "
         "Before starting any multi-step task, use todo_write to plan your steps and update status as you go. "
+        "Use the task tool to delegate focused exploration or self-contained subtasks when helpful. "
         "Do not ask for approval yourself. "
         "For destructive operations or accessing files outside the workspace, "
         "still request the tool call; the harness will approve or deny before execution."
@@ -48,7 +49,7 @@ def _resolve_path(path_str: str) -> Path:
     return (get_workdir() / path_str).resolve()
 
 
-# -- Tool implementations --
+# -- Base tool implementations (available to both parent agent and subagents) --
 
 def run_bash(command: str) -> str:
     """Execute a shell command and always return a string observation."""
@@ -132,12 +133,9 @@ def run_glob(pattern: str) -> str:
         return f"Error: {exc}"
 
 
-# Default TodoManager instance for direct dispatch_tool() calls
-DEFAULT_TODO = TodoManager()
+# -- Base OpenAI-compatible Tool Schemas (no todo_write, no task) --
 
-# -- OpenAI-compatible Tool Schemas --
-
-TOOLS: list[dict[str, Any]] = [
+BASE_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
@@ -239,15 +237,27 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
-    TODO_TOOL_SCHEMA,
 ]
 
-TOOL_HANDLERS: dict[str, Callable[..., str]] = {
+BASE_HANDLERS: dict[str, Callable[..., str]] = {
     "bash": run_bash,
     "read_file": run_read,
     "write_file": run_write,
     "edit_file": run_edit,
     "glob": run_glob,
+}
+
+# Default TodoManager instance for direct dispatch_tool() calls
+DEFAULT_TODO = TodoManager()
+
+# Parent tool schemas (include todo_write; task is added dynamically when subagent is wired)
+TOOLS: list[dict[str, Any]] = [
+    *BASE_TOOLS,
+    TODO_TOOL_SCHEMA,
+]
+
+TOOL_HANDLERS: dict[str, Callable[..., str]] = {
+    **BASE_HANDLERS,
     "todo_write": make_todo_handler(DEFAULT_TODO, verbose=True),
 }
 
@@ -255,12 +265,15 @@ TOOL_HANDLERS: dict[str, Callable[..., str]] = {
 def build_tool_handlers(
     todo_manager: TodoManager | None = None,
     *,
+    subagent_handler: Callable[..., str] | None = None,
     verbose: bool = True,
 ) -> dict[str, Callable[..., str]]:
-    """Build a per-session dispatch map bound to the given TodoManager."""
+    """Build a per-session dispatch map bound to the given TodoManager and optional subagent."""
     handlers = dict(TOOL_HANDLERS)
     if todo_manager is not None:
         handlers["todo_write"] = make_todo_handler(todo_manager, verbose=verbose)
+    if subagent_handler is not None:
+        handlers["task"] = subagent_handler
     return handlers
 
 

@@ -1,11 +1,12 @@
-"""s05: Agent Loop with TodoManager dispatch and rounds_since_todo reminder."""
+"""s06: Reusable Agent Loop supporting both parent agent (with `task`) and subagents."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from agent.hooks import HookRegistry, create_default_hooks
 from agent.permissions import ApprovalFn, ask_user
+from agent.subagent import TASK_TOOL_SCHEMA, make_subagent_handler
 from agent.todo import TodoManager
 from agent.tools import (
     TOOLS,
@@ -54,21 +55,53 @@ def agent_loop(
     approval_fn: ApprovalFn = ask_user,
     todo_manager: TodoManager | None = None,
     todo_reminder_interval: int = 3,
+    tools: list[dict[str, Any]] | None = None,
+    handlers: dict[str, Callable[..., str]] | None = None,
+    enable_subagent: bool = True,
+    subagent_max_turns: int = 30,
+    prefix: str = "",
 ) -> str:
-    """Run the core agent loop with Hooks and s05 todo_write reminder tracking."""
+    """Run the core agent loop; reused by both parent agent and nested subagents."""
     active_hooks = hooks or create_default_hooks(
         approval_fn=approval_fn,
         todo_manager=todo_manager,
         verbose=verbose,
     )
-    handlers = build_tool_handlers(todo_manager, verbose=verbose)
+
+    if tools is not None:
+        active_tools = list(tools)
+    else:
+        active_tools = list(TOOLS)
+        if enable_subagent:
+            active_tools.append(TASK_TOOL_SCHEMA)
+
+    if handlers is not None:
+        active_handlers = dict(handlers)
+    else:
+        sub_handler = (
+            make_subagent_handler(
+                client,
+                model,
+                active_hooks,
+                max_turns=subagent_max_turns,
+                verbose=verbose,
+            )
+            if enable_subagent
+            else None
+        )
+        active_handlers = build_tool_handlers(
+            todo_manager,
+            subagent_handler=sub_handler,
+            verbose=verbose,
+        )
+
     rounds_since_todo = 0
 
     for turn in range(1, max_turns + 1):
         response = client.chat.completions.create(
             model=model,
             messages=messages,
-            tools=TOOLS,
+            tools=active_tools,
         )
         message = response.choices[0].message
 
@@ -93,7 +126,7 @@ def agent_loop(
             raw_args = tc.function.arguments or "{}"
             if verbose:
                 args_preview = raw_args if len(raw_args) <= 120 else raw_args[:120] + "..."
-                print(f"\033[36m[turn {turn}] > {name}({args_preview})\033[0m")
+                print(f"\033[36m{prefix}[turn {turn}] > {name}({args_preview})\033[0m")
 
             args, parse_error = parse_tool_arguments(name, raw_args)
             if parse_error is not None or args is None:
@@ -105,7 +138,7 @@ def agent_loop(
                 if blocked is not None:
                     output = str(blocked)
                 else:
-                    output = dispatch_tool(name, args, handlers=handlers)
+                    output = dispatch_tool(name, args, handlers=active_handlers)
                     active_hooks.trigger("PostToolUse", name, args, output)
                     if name == "todo_write":
                         used_todo = True
@@ -113,7 +146,7 @@ def agent_loop(
             if verbose:
                 preview = output[:300]
                 suffix = "..." if len(output) > 300 else ""
-                print(f"{preview}{suffix}\n")
+                print(f"{prefix}{preview}{suffix}\n")
 
             tool_messages.append(
                 {

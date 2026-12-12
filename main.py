@@ -1,4 +1,4 @@
-"""CLI entry point for mini-claude-code (currently v0.5 - s05 TodoWrite)."""
+"""CLI entry point for mini-claude-code (currently v0.6 - s06 Subagent)."""
 
 from __future__ import annotations
 
@@ -23,13 +23,13 @@ def main() -> None:
     hooks = create_default_hooks(todo_manager=todo_manager)
     messages: list[dict] = [{"role": "system", "content": build_system_prompt()}]
 
-    print(f"mini-claude-code v0.5 (s05: TodoWrite) | model={config.model}")
-    print("Tools: bash, read_file, write_file, edit_file, glob, todo_write")
+    print(f"mini-claude-code v0.6 (s06: Subagent) | model={config.model}")
+    print("Tools: bash, read_file, write_file, edit_file, glob, todo_write, task")
     print("Type your request and press Enter. Commands: /todos, /clear, q / exit\n")
 
     while True:
         try:
-            query = input("\033[36ms05 >> \033[0m").strip()
+            query = input("\033[36ms06 >> \033[0m").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             break
