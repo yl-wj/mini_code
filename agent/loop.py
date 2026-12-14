@@ -1,4 +1,4 @@
-"""s08: Agent Loop with 4-step Context Compaction, reactive fallback, and `compact` tool."""
+"""s09: Agent Loop integrating cross-session Memory recall, extraction, and consolidation."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from agent.compact import (
     is_context_too_long_error,
 )
 from agent.hooks import HookRegistry, create_default_hooks
+from agent.memory import MemoryStore
 from agent.permissions import ApprovalFn, ask_user
 from agent.skills import LOAD_SKILL_TOOL_SCHEMA, SkillLoader
 from agent.subagent import TASK_TOOL_SCHEMA, make_subagent_handler
@@ -51,6 +52,20 @@ def _serialize_assistant_message(message: Any) -> dict[str, Any]:
     return msg
 
 
+def _with_recalled_memories(
+    messages: list[dict[str, Any]],
+    recall_block: str,
+) -> list[dict[str, Any]]:
+    """Attach recalled memories as background context on a shallow copy without mutating history."""
+    if not recall_block:
+        return messages
+    if messages and messages[0].get("role") == "system":
+        sys_msg = dict(messages[0])
+        sys_msg["content"] = f"{sys_msg.get('content', '')}\n\n{recall_block}"
+        return [sys_msg, *messages[1:]]
+    return [{"role": "system", "content": recall_block}, *messages]
+
+
 def agent_loop(
     client: Any,
     model: str,
@@ -67,6 +82,7 @@ def agent_loop(
     allowed_skills: Iterable[str] | None = None,
     compactor: ContextCompactor | None = None,
     enable_compact: bool = True,
+    memory_store: MemoryStore | None = None,
     tools: list[dict[str, Any]] | None = None,
     handlers: dict[str, Callable[..., str]] | None = None,
     enable_subagent: bool = True,
@@ -89,6 +105,15 @@ def agent_loop(
         if active_request is not None
         else ContextCompactor.infer_active_request(messages)
     )
+
+    # s09: Recall relevant cross-session memories ONCE at request start (keeps prompt prefix stable!)
+    recall_block = ""
+    if memory_store is not None:
+        recalled = memory_store.load_memories(messages)
+        recall_block = MemoryStore.format_recall_block(recalled)
+        if recalled and verbose:
+            names = ", ".join(item["filename"] for item in recalled)
+            print(f"\033[90m[Memory: recalled {names}]\033[0m")
 
     if tools is not None:
         active_tools = list(tools)
@@ -133,10 +158,11 @@ def agent_loop(
             messages[:] = active_compactor.prepare(messages, request_text)
 
         while True:
+            request_messages = _with_recalled_memories(messages, recall_block)
             try:
                 response = client.chat.completions.create(
                     model=model,
-                    messages=messages,
+                    messages=request_messages,
                     tools=active_tools,
                 )
                 reactive_retries = 0
@@ -166,6 +192,10 @@ def agent_loop(
             if force_continue:
                 messages.append({"role": "user", "content": str(force_continue)})
                 continue
+            # s09: After turn completes, extract durable memories and consolidate if threshold hit
+            if memory_store is not None:
+                if memory_store.extract_memories(messages):
+                    memory_store.consolidate_memories()
             return message.content or ""
 
         # 3. Trigger PreToolUse -> execute tool -> trigger PostToolUse
@@ -190,7 +220,6 @@ def agent_loop(
                 if blocked is not None:
                     output = str(blocked)
                 elif name == "compact" and active_compactor is not None:
-                    # Defer compaction until the entire tool batch finishes and closes
                     output = "Compaction requested after this tool batch."
                     compact_requested = True
                     active_hooks.trigger("PostToolUse", name, args, output)

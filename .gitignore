@@ -8,3 +8,4 @@ __pycache__/
 reference/
 .task_outputs/
 .transcripts/
+.memory/
