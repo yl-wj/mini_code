@@ -1,10 +1,15 @@
-"""s07: Agent Loop with Hooks, TodoWrite, Subagent, and on-demand Skill Loading."""
+"""s08: Agent Loop with 4-step Context Compaction, reactive fallback, and `compact` tool."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from typing import Any, Callable
 
+from agent.compact import (
+    COMPACT_TOOL_SCHEMA,
+    ContextCompactor,
+    is_context_too_long_error,
+)
 from agent.hooks import HookRegistry, create_default_hooks
 from agent.permissions import ApprovalFn, ask_user
 from agent.skills import LOAD_SKILL_TOOL_SCHEMA, SkillLoader
@@ -51,6 +56,7 @@ def agent_loop(
     model: str,
     messages: list[dict[str, Any]],
     *,
+    active_request: str | None = None,
     max_turns: int = 20,
     verbose: bool = True,
     hooks: HookRegistry | None = None,
@@ -59,6 +65,8 @@ def agent_loop(
     todo_reminder_interval: int = 3,
     skill_loader: SkillLoader | None = None,
     allowed_skills: Iterable[str] | None = None,
+    compactor: ContextCompactor | None = None,
+    enable_compact: bool = True,
     tools: list[dict[str, Any]] | None = None,
     handlers: dict[str, Callable[..., str]] | None = None,
     enable_subagent: bool = True,
@@ -71,6 +79,16 @@ def agent_loop(
         todo_manager=todo_manager,
         verbose=verbose,
     )
+    active_compactor = (
+        compactor
+        if compactor is not None
+        else (ContextCompactor(client, model, verbose=verbose) if enable_compact else None)
+    )
+    request_text = (
+        active_request
+        if active_request is not None
+        else ContextCompactor.infer_active_request(messages)
+    )
 
     if tools is not None:
         active_tools = list(tools)
@@ -80,6 +98,8 @@ def agent_loop(
             active_tools.append(TASK_TOOL_SCHEMA)
         if skill_loader is not None:
             active_tools.append(LOAD_SKILL_TOOL_SCHEMA)
+        if active_compactor is not None:
+            active_tools.append(COMPACT_TOOL_SCHEMA)
 
     if handlers is not None:
         active_handlers = dict(handlers)
@@ -105,13 +125,35 @@ def agent_loop(
         )
 
     rounds_since_todo = 0
+    reactive_retries = 0
 
     for turn in range(1, max_turns + 1):
-        response = client.chat.completions.create(
-            model=model,
-            messages=messages,
-            tools=active_tools,
-        )
+        # 0. s08: Run 4-step compaction pipeline before every LLM request
+        if active_compactor is not None:
+            messages[:] = active_compactor.prepare(messages, request_text)
+
+        while True:
+            try:
+                response = client.chat.completions.create(
+                    model=model,
+                    messages=messages,
+                    tools=active_tools,
+                )
+                reactive_retries = 0
+                break
+            except Exception as exc:
+                if (
+                    active_compactor is not None
+                    and is_context_too_long_error(exc)
+                    and reactive_retries < active_compactor.MAX_REACTIVE_RETRIES
+                ):
+                    messages[:] = active_compactor.reactive_compact(
+                        messages, request_text
+                    )
+                    reactive_retries += 1
+                    continue
+                raise
+
         message = response.choices[0].message
 
         # 1. Always append the assistant message (including tool_calls) verbatim
@@ -128,6 +170,7 @@ def agent_loop(
 
         # 3. Trigger PreToolUse -> execute tool -> trigger PostToolUse
         used_todo = False
+        compact_requested = False
         tool_messages: list[dict[str, Any]] = []
 
         for tc in tool_calls:
@@ -146,6 +189,11 @@ def agent_loop(
                 )
                 if blocked is not None:
                     output = str(blocked)
+                elif name == "compact" and active_compactor is not None:
+                    # Defer compaction until the entire tool batch finishes and closes
+                    output = "Compaction requested after this tool batch."
+                    compact_requested = True
+                    active_hooks.trigger("PostToolUse", name, args, output)
                 else:
                     output = dispatch_tool(name, args, handlers=active_handlers)
                     active_hooks.trigger("PostToolUse", name, args, output)
@@ -174,6 +222,10 @@ def agent_loop(
             rounds_since_todo = 0
 
         messages.extend(tool_messages)
+
+        # 5. s08: Honor model-initiated `compact` AFTER closing the full tool batch
+        if compact_requested and active_compactor is not None:
+            messages[:] = active_compactor.compact_history(messages, request_text)
 
     warning = f"[Guardrail] Reached max_turns ({max_turns}); stopped loop."
     messages.append({"role": "assistant", "content": warning})
