@@ -1,4 +1,4 @@
-"""s09: Agent Loop integrating cross-session Memory recall, extraction, and consolidation."""
+"""s10: Agent Loop with persistent Task System (.tasks/) alongside s01-s09 mechanisms."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from agent.memory import MemoryStore
 from agent.permissions import ApprovalFn, ask_user
 from agent.skills import LOAD_SKILL_TOOL_SCHEMA, SkillLoader
 from agent.subagent import TASK_TOOL_SCHEMA, make_subagent_handler
+from agent.tasks import TASK_SYSTEM_TOOL_SCHEMAS, TaskStore
 from agent.todo import TodoManager
 from agent.tools import (
     TOOLS,
@@ -83,6 +84,7 @@ def agent_loop(
     compactor: ContextCompactor | None = None,
     enable_compact: bool = True,
     memory_store: MemoryStore | None = None,
+    task_store: TaskStore | None = None,
     tools: list[dict[str, Any]] | None = None,
     handlers: dict[str, Callable[..., str]] | None = None,
     enable_subagent: bool = True,
@@ -125,6 +127,8 @@ def agent_loop(
             active_tools.append(LOAD_SKILL_TOOL_SCHEMA)
         if active_compactor is not None:
             active_tools.append(COMPACT_TOOL_SCHEMA)
+        if task_store is not None:
+            active_tools.extend(TASK_SYSTEM_TOOL_SCHEMAS)
 
     if handlers is not None:
         active_handlers = dict(handlers)
@@ -146,6 +150,7 @@ def agent_loop(
             subagent_handler=sub_handler,
             skill_loader=skill_loader,
             allowed_skills=allowed_skills,
+            task_store=task_store,
             verbose=verbose,
         )
 

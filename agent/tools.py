@@ -1,4 +1,4 @@
-"""s07: Tool definitions & dispatch with optional on-demand SkillLoader integration."""
+"""s10: Tool definitions & dispatch with SkillLoader and persistent TaskStore integration."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from agent.skills import LOAD_SKILL_TOOL_SCHEMA, SkillLoader, make_load_skill_handler
+from agent.tasks import TaskStore, build_task_handlers
 from agent.todo import TODO_TOOL_SCHEMA, TodoManager, make_todo_handler
 
 MAX_OUTPUT_CHARS = 50_000
@@ -27,6 +28,7 @@ def build_system_prompt(
     *,
     skill_loader: SkillLoader | None = None,
     allowed_skills: Iterable[str] | None = None,
+    enable_task_system: bool = False,
 ) -> str:
     workdir = cwd or str(get_workdir())
     env_hint = (
@@ -44,6 +46,13 @@ def build_system_prompt(
         "For destructive operations or accessing files outside the workspace, "
         "still request the tool call; the harness will approve or deny before execution."
     )
+    if enable_task_system:
+        prompt += (
+            "\n\nFor durable multi-step goals with dependencies, use create_task / update_task / "
+            "claim_task / complete_task / list_tasks / get_task. Create all task nodes first; "
+            "after create_task returns runtime-generated IDs, call update_task with those exact IDs "
+            "to add blockedBy dependencies."
+        )
     if skill_loader is not None:
         prompt += (
             f"\n\nSkills available:\n{skill_loader.catalog(allowed_skills)}\n\n"
@@ -263,7 +272,7 @@ BASE_HANDLERS: dict[str, Callable[..., str]] = {
 # Default TodoManager instance for direct dispatch_tool() calls
 DEFAULT_TODO = TodoManager()
 
-# Parent base tool schemas (task & load_skill are appended dynamically when enabled)
+# Parent base tool schemas (task, load_skill, compact, task-system tools are appended dynamically)
 TOOLS: list[dict[str, Any]] = [
     *BASE_TOOLS,
     TODO_TOOL_SCHEMA,
@@ -281,9 +290,10 @@ def build_tool_handlers(
     subagent_handler: Callable[..., str] | None = None,
     skill_loader: SkillLoader | None = None,
     allowed_skills: Iterable[str] | None = None,
+    task_store: TaskStore | None = None,
     verbose: bool = True,
 ) -> dict[str, Callable[..., str]]:
-    """Build a per-session dispatch map bound to TodoManager, subagent, and SkillLoader."""
+    """Build a per-session dispatch map bound to active harness subsystems."""
     handlers = dict(TOOL_HANDLERS)
     if todo_manager is not None:
         handlers["todo_write"] = make_todo_handler(todo_manager, verbose=verbose)
@@ -293,6 +303,8 @@ def build_tool_handlers(
         handlers["load_skill"] = make_load_skill_handler(
             skill_loader, allowed_names=allowed_skills
         )
+    if task_store is not None:
+        handlers.update(build_task_handlers(task_store, verbose=verbose))
     return handlers
 
 

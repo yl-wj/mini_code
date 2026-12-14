@@ -1,4 +1,4 @@
-"""CLI entry point for mini-claude-code (currently v0.9 - s09 Memory)."""
+"""CLI entry point for mini-claude-code (currently v0.10 - s10 Task System)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from agent.hooks import create_default_hooks
 from agent.loop import agent_loop
 from agent.memory import MemoryStore
 from agent.skills import SkillLoader
+from agent.tasks import TaskStore
 from agent.todo import TodoManager
 from agent.tools import build_system_prompt
 
@@ -26,20 +27,26 @@ def main() -> None:
     skill_loader = SkillLoader()
     compactor = ContextCompactor(client, config.model)
     memory_store = MemoryStore(client, config.model)
+    task_store = TaskStore()
     hooks = create_default_hooks(todo_manager=todo_manager)
     messages: list[dict] = [
-        {"role": "system", "content": build_system_prompt(skill_loader=skill_loader)}
+        {
+            "role": "system",
+            "content": build_system_prompt(
+                skill_loader=skill_loader,
+                enable_task_system=True,
+            ),
+        }
     ]
 
-    print(f"mini-claude-code v0.9 (s09: Memory) | model={config.model}")
-    print("Tools: bash, read_file, write_file, edit_file, glob, todo_write, task, load_skill, compact")
+    print(f"mini-claude-code v0.10 (s10: Task System) | model={config.model}")
     print(f"Loaded skills: {', '.join(skill_loader.skills) or 'none'}")
-    print(f"Stored memories: {len(memory_store.list_memories())}")
-    print("Commands: /memory, /skills, /todos, /compact, /clear, q / exit\n")
+    print(f"Stored memories: {len(memory_store.list_memories())} | Persisted tasks: {len(task_store.list())}")
+    print("Commands: /tasks, /memory, /skills, /todos, /compact, /clear, q / exit\n")
 
     while True:
         try:
-            query = input("\033[36ms09 >> \033[0m").strip()
+            query = input("\033[36ms10 >> \033[0m").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             break
@@ -48,6 +55,9 @@ def main() -> None:
             continue
         if query.lower() in ("q", "exit"):
             break
+        if query == "/tasks":
+            print(f"\n{task_store.render_list()}\n")
+            continue
         if query == "/memory":
             index_text = memory_store.read_index() or "(no memories stored yet)"
             print(f"\n{index_text}\n")
@@ -68,11 +78,14 @@ def main() -> None:
             messages = [
                 {
                     "role": "system",
-                    "content": build_system_prompt(skill_loader=skill_loader),
+                    "content": build_system_prompt(
+                        skill_loader=skill_loader,
+                        enable_task_system=True,
+                    ),
                 }
             ]
             todo_manager.clear()
-            print("Conversation history, todos, and skill catalog refreshed (memories preserved).\n")
+            print("Conversation history & todos cleared (memories and .tasks/ preserved).\n")
             continue
 
         hooks.trigger("UserPromptSubmit", query)
@@ -88,6 +101,7 @@ def main() -> None:
             skill_loader=skill_loader,
             compactor=compactor,
             memory_store=memory_store,
+            task_store=task_store,
         )
         if reply:
             print(f"\n{reply}\n")
